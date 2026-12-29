@@ -1,0 +1,55 @@
+name: Build iPad app
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release that has iPad.zip in it"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Get iPad.zip from the release
+        run: |
+          gh release download "$TAG" --pattern iPad.zip
+          mkdir xcode
+          ditto -x -k iPad.zip xcode
+          rm iPad.zip
+          test -d xcode/Unity-iPhone.xcodeproj
+
+      - name: Make Unity's tools runnable
+        run: |
+          find xcode -name "*.sh" -exec chmod +x {} +
+          chmod -R +x xcode/Il2CppOutputProject/IL2CPP/build
+          xattr -cr xcode
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project xcode/Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release \
+            -destination "generic/platform=iOS" -derivedDataPath out \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            DEBUG_INFORMATION_FORMAT=dwarf build 2>&1 | tee build.log | tail -150
+
+      - name: Make the .ipa
+        run: |
+          APP=$(find out/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          test -n "$APP"
+          mkdir Payload
+          ditto "$APP" "Payload/$(basename "$APP")"
+          ditto -c -k --keepParent Payload ApeDepths.ipa
+
+      - name: Put it in the release
+        run: gh release upload "$TAG" ApeDepths.ipa --clobber
